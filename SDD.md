@@ -1,208 +1,57 @@
-# Software Design Document (SDD)
+# Software Design Document (SDD) — AFSL Deepfake Detection (high level)
 
-Project: Adversarial Deepfake Detector (prototype)
-Location: d:/FINAL_PROJECT
-Date: 2025-10-14
-Author: (auto-generated)
+Date: 2025-10-23
 
-## 1. Overview
-This SDD describes the architecture, components, data flow, algorithms, and testing strategy for the Adversarial Deepfake Detector prototype present in the workspace. It maps the functional requirements from the SRS to concrete modules and code files.
+1. Purpose
+This document describes the high-level system design for a deepfake detection system that uses Adversarial Feature Similarity Learning (AFSL) as its robustness-enhancing component. The SDD is implementation-agnostic and focuses on system components, data flow, algorithmic responsibilities, interfaces, and non-functional requirements required to meet the WHAT-only project guidelines.
 
-## 2. High-level architecture
+2. System overview
+The system's goal is to detect manipulated facial media (deepfakes) and improve robustness against adversarial perturbations by training models to preserve discriminative feature relationships (AFSL). The system supports: training detectors with AFSL, evaluating robustness under standard attacks (FGSM, PGD, C&W), a privacy-shield demonstration, and small-scale experiments on frame-level deepfake datasets.
 
-Components and file mapping:
-- Data preprocessing: `tools/face_preprocess.py`
-- Datasets: `datasets.py` (synthetic), `datasets/ffpp_dataset.py` (real frames)
-- Models: `models.py` (SmallCNN), optional backbones (to be added: ResNet50/MobileNetV3 wrappers)
-- Attacks: `attacks.py` (FGSM, PGD), `carlini_wagner.md` contains C&W design; optional add `attacks.cw` implementation
-- Training orchestration: `train.py`
-- Utilities: `utils.py`
-- Documentation: `README.md`, `IMPLEMENTATION_DETAILS.md`, `FUTURE_STEPS.md`, `teaching.md`, `carlini_wagner.md`
+3. Key components (conceptual)
+- Detector model: a deep neural network producing per-image predictions (real/fake) and feature embeddings used by AFSL.
+- AFSL objective: a training objective that enforces similarity constraints between clean and adversarial feature representations while preserving discrimination between classes.
+- Adversarial attack suite: algorithms to generate targeted and untargeted perturbations for evaluation and training.
+- Dataset & split manager: ensures correct dataset splits (no leakage) and metadata tracking for experiments.
+- Evaluation & metrics: computes clean accuracy, ROC AUC, robust accuracy at fixed budgets, attack success rates, and feature-similarity diagnostics.
+- Demo modules: routines to show adversarial effect and privacy shield results for short, reproducible examples.
 
-Deployment: local experiments and notebooks. No production server is included.
+4. Data flow (conceptual)
+1) Dataset ingestion: image frames and labels are provided and split into disjoint partitions for training, validation, and test.
+2) Training loop: batches from the training partition feed the detector to compute classification loss and AFSL loss (combined as the optimization target).
+3) Adversarial generation: for evaluation (and optionally training), adversarial examples are generated and fed back into the detector to compute robust metrics and AFSL diagnostics.
+4) Reporting: metrics and model checkpoints are recorded with experiment metadata for reproducibility.
 
-## 3. Module design
+5. Algorithmic responsibilities (high level)
+- AFSL objective: define and weight the AFSL term relative to classification loss, specify the feature similarity or distance used (e.g., L2 distance in feature space or cosine similarity), and outline expected behavior (closer features between clean and perturbed images of same class, increased margin between classes).
+- Attack definitions: describe the attacker goals and threat model (white-box untargeted attacks for FGSM/PGD, stronger L2 targeted attack for C&W) and the evaluation budgets.
+- Evaluation protocol: specify how robust accuracy is computed (per-attack budgets, per-sample success measures), statistical reporting (mean, std across runs), and dataset split rules.
 
-3.1 `tools/face_preprocess.py`
-- Purpose: extract frames, run MTCNN for face detection, crop, resize, and write a `catalog.csv` with `path,label,video`.
-- Inputs: directory of videos.
-- Outputs: cropped images, `catalog.csv`.
-- External deps: `ffmpeg` (system), `facenet-pytorch` (optional), `Pillow`.
+6. Interfaces and contracts
+- Detector interface: accepts batches of images and returns logits/probabilities and feature embeddings for AFSL.
+- AFSL interface: accepts pairs/triplets of features (clean, perturbed, negatives) and returns a scalar loss to combine with classification loss.
+- Attack interface: accepts model and inputs and returns perturbed inputs and optional diagnostic info (perturbation norms, iterations).
+- Evaluation interface: accepts a model and dataset split and produces standardized metrics and a human-readable summary.
 
-3.2 `datasets/ffpp_dataset.py`
-- Purpose: read `catalog.csv`, apply transforms (Resize/CenterCrop/ToTensor/Normalize), and return `(img_tensor, label)`.
-- Data contract: expects file paths relative to CWD or absolute paths.
-- Transform default: ImageNet normalization when using pretrained backbones.
+7. Non-functional requirements
+- Reproducibility: experiments must record seeds, hyperparameters, and model checkpoints.
+- Efficiency: AFSL and attack evaluation should be designed so a small demo can run on a single GPU or CPU for smoke tests.
+- Maintainability: the system should separate concerns (model, loss, attacks, evaluation) so components can be swapped or upgraded.
+- Ethics & safety: the system must include documentation on intended use, limitations, dataset licensing, and privacy considerations for the privacy-shield demo.
 
-3.3 `datasets.py` (SyntheticDeepfakeDataset)
-- Purpose: generate quick synthetic images and optional adversarially attacked variants for smoke testing.
-- Useful for unit tests and quick validation without large datasets.
+8. Acceptance criteria (high-level)
+- AFSL improves at least one robustness metric vs. a baseline in a reproducible small-scale experiment.
+- Adversarial demo clearly shows performance degradation on attacked inputs for a pretrained backbone.
+- Privacy shield demo demonstrates reduced recognizability while maintaining human-perceived similarity.
+- Small-scale FF++ experiment runs end-to-end and reports the required metrics.
 
-3.4 `models.py` (SmallCNN)
-- Small convolutional architecture with 3 conv layers, pooling and classifier.
-- API: `forward(x)` returning logits shape `(B, num_classes)`.
+9. Risk and mitigation (concise)
+- Risk: AFSL may not generalize across datasets — mitigate by testing on multiple small subsets and reporting limitations.
+- Risk: C&W evaluation can be slow — mitigate by limiting iterations for demo runs and documenting full settings for reproduction.
+- Risk: misuse of privacy shield — mitigate with clear ethics guidance and intended-use restrictions.
 
-3.4.1 Pretrained backbone wrappers
-- Add a new module `backbones.py` (or extend `models.py`) containing wrappers for pretrained networks: ResNet50 and MobileNetV3 (small and large). Each wrapper will:
-  - Load torchvision pretrained weights when requested.
-  - Replace the final classifier layer with a 2-class output.
-  - Offer an option to freeze layers except classifier (useful for transfer learning).
+10. Future considerations (non-exhaustive)
+- Expand to larger datasets and distributed training for publication-scale experiments.
+- Add interpretability analyses for AFSL feature alignment and failure cases.
 
-Example API:
-```python
-from backbones import get_backbone
-model = get_backbone('mobilenet_v3_large', num_classes=2, pretrained=True, freeze_backbone=False)
-```
-
-3.5 `attacks.py`
-- FGSM: `fgsm_attack(model, images, labels, epsilon)` — one-step sign method.
-- PGD: `pgd_attack(model, images, labels, epsilon, alpha, iters)` — iterative projected gradient method.
-- C&W: design in `carlini_wagner.md`; recommended to implement as `cw_attack(model, images, ...)` when needed.
-
-3.5.1 Adversarial training support
-- Add an `adv_train` option in `train.py` that accepts values `none`, `fgsm`, `pgd`.
-- When `adv_train == 'pgd'`, before each optimizer step generate adversarial examples using `pgd_attack` with the specified `eps`, `alpha`, and `iters` and compute loss on these adversarial inputs. Allow mixing ratios between clean and adversarial examples (configurable).
-
-Pseudo-logic:
-```
-if adv_train == 'pgd':
-  adv_imgs = pgd_attack(model, imgs, labels, eps, alpha, iters)
-  imgs_for_loss = torch.cat([imgs, adv_imgs], dim=0)
-  labels_for_loss = torch.cat([labels, labels], dim=0)
-  outputs = model(imgs_for_loss)
-  loss = cross_entropy(outputs, labels_for_loss)
-```
-
-3.6 `train.py`
-- Responsibilities:
-  - Parse CLI args
-  - Build datasets and dataloaders (synthetic or real)
-  - Instantiate model and optimizer
-  - Run training epochs (calls to `train_epoch`) and validation (`eval_epoch`)
-  - Run adversarial evaluation using attack functions
-- Extensibility points:
-  - Add CLI flags for dataset path, backbone choice, adv-training mode, checkpoint path, logging backend.
-
-Additional CLI and config requirements to implement:
-- `--backbone {smallcnn,resnet50,mobilenet_v3_small,mobilenet_v3_large}`
-- `--pretrained` (bool) to enable pretrained ImageNet weights
-- `--freeze-backbone` (bool)
-- `--adv-train {none,fgsm,pgd}` with `--eps`, `--pgd-steps`, `--pgd-alpha`
-- `--save-dir PATH` to write checkpoints
-- `--resume PATH` to resume training from checkpoint
-
-Checkpoint format:
-- Save `{'model_state': model.state_dict(), 'optimizer_state': optimizer.state_dict(), 'scheduler_state': scheduler.state_dict(), 'epoch': epoch, 'rng_states': {...}}` as `pth` using `torch.save`.
-
-Resume logic:
-- On `--resume path`, load checkpoint and restore model/optimizer/scheduler states and RNG states. Continue training from `epoch+1`.
-
-3.7 `utils.py`
-- Helper functions: `count_parameters`, `to_device` (moves batch to device and ensures label tensor types).
-
-## 4. Data flow
-1. Preprocessing: videos -> frames (ffmpeg) -> face crops (MTCNN) -> stored images + `catalog.csv`.
-2. `FFPPFramesDataset` reads `catalog.csv`, yields tensors and labels.
-3. `train.py` loads DataLoader batches and sends to model on device.
-4. Training: forward -> loss -> backward -> optimizer step.
-5. Adversarial evaluation: `eval_epoch` optionally crafts adversarial examples using provided attack function and evaluates model.
-
-## 5. Data formats and shapes
-- Images: float32 tensors, shape `(B, 3, H, W)` (H and W typically 224 for pretrained backbones, 64 for SmallCNN prototype).
-- Labels: `torch.LongTensor` shape `(B,)` with values 0 or 1.
-- Catalog CSV: `path,label,video` with `path` relative to repository root or absolute.
-
-## 6. Interfaces and APIs
-- `fgsm_attack(model, images, labels, epsilon) -> adv_images`
-- `pgd_attack(model, images, labels, epsilon, alpha, iters) -> adv_images`
-- `FFPPFramesDataset(catalog_csv, transform) -> Dataset` returns `(img, label)`.
-- `train.py` CLI: `--epochs`, `--batch-size`, `--smoke` (extendable)
-
-## 7. Algorithms and pseudo-code
-
-7.1 Training loop (high-level):
-```
-for epoch in range(epochs):
-    for imgs, labels in train_loader:
-        imgs, labels = to_device((imgs, labels), device)
-        optimizer.zero_grad()
-        outputs = model(imgs)
-        loss = cross_entropy(outputs, labels)
-        loss.backward()
-        optimizer.step()
-    validate()
-```
-
-7.2 FGSM attack (one-step):
-```
-images.requires_grad = True
-logits = model(images)
-loss = cross_entropy(logits, labels)
-loss.backward()
-adv = clamp(images + epsilon * sign(images.grad), 0,1)
-```
-
-7.3 PGD attack (iterative):
-```
-pert = images.clone()
-for i in range(iters):
-    pert.requires_grad = True
-    logits = model(pert)
-    loss = cross_entropy(logits, labels)
-    loss.backward()
-    pert = pert + alpha * sign(pert.grad)
-    pert = project(pert, images, epsilon)
-    pert = clamp(pert,0,1)
-```
-
-## 8. Configuration and hyperparameters
-Default hyperparameters (in repository):
-- lr = 1e-3 (Adam for SmallCNN)
-- batch_size = 64 (reduced in `--smoke` mode)
-- epochs = 5 (default)
-- FGSM eps = 0.03
-- PGD eps = 0.03, alpha = 0.01, iters = 10
-
-These should be exposed via CLI or config file for experiments.
-
-## 9. Testing strategy
-Unit tests and checks:
-- Import tests for each module (datasets, models, attacks) to ensure no syntax errors.
-- Functional smoke test: `python train.py --epochs 1 --batch-size 32 --smoke` must complete and report metrics.
-- Preprocessing test: run `tools/face_preprocess.py` on a short sample video to validate `catalog.csv` generation.
-- Attack correctness: test FGSM reduces accuracy of a trained model on a small validation set.
-
-## 10. Performance and scaling
-- For large datasets and adversarial training (PGD), use multiple GPUs and mixed precision.
-- Use `torch.distributed` with `DistributedSampler` to scale across nodes.
-- Consider LMDB or binary caches for fast image I/O.
-
-## 11. Security and privacy
-- Do not commit raw face images or private datasets to the repository.
-- Warn users to comply with dataset licenses and privacy policies.
-
-## 12. CI/CD and automation
-- Provide a lightweight test matrix in CI that runs import and smoke tests on CPU or a small GPU runner.
-- Add GitHub Actions or similar to run unit/import tests on PRs.
-
-## 13. Deployment and reproducibility
-- Save checkpoints and logs; include a `run.sh` or `run.ps1` script for reproducing experiments.
-- Pin dependency versions in `requirements.txt`.
-
-## 14. Future enhancements
-- Implement backbone wrappers (ResNet50/MobileNetV3) and config-driven selection.
-- Add adversarial training options (PGD/TRADES) and logging for robust metrics.
-- Implement C&W attack and integrate for evaluation.
-- Add visualization tools for adversarial perturbations and decision boundaries.
-
-## 15. Appendix: file map
-- `train.py` — training & eval
-- `datasets.py` — synthetic dataset
-- `datasets/ffpp_dataset.py` — real frames dataset loader
-- `models.py` — SmallCNN
-- `attacks.py` — FGSM and PGD
-- `tools/face_preprocess.py` — frame extraction & face cropping
-- `utils.py` — helpers
-- docs: `README.md`, `IMPLEMENTATION_DETAILS.md`, `FUTURE_STEPS.md`, `teaching.md`, `carlini_wagner.md`
-
-(End of SDD)
+End of SDD (high level)
